@@ -634,7 +634,7 @@ fn item_kind(item: &Item) -> &'static str {
 /// `visiting::visiting!` — the node declaration as an `announce` definition-side check.
 ///
 /// `#[announce(visiting::visiting)]` asks announce for three things. It invokes this macro beside
-/// the definition, as `visiting! { (ARGS), ITEM }`. It lets the item carry our attributes —
+/// the definition, once, with the item as written there. It lets the item carry our attributes —
 /// `#[visiting(..)]`, `#[seq]`, `#[opt]`, `#[skip]` — which this check *owns*: announce strips them
 /// from the item it emits (rustc would reject what no derive declares) and keeps them in the payload
 /// a visitor reads. And it records the check's own arguments in META, so a follow-list may be
@@ -649,7 +649,7 @@ fn item_kind(item: &Item) -> &'static str {
 /// It deliberately does *not* emit a metadata macro: announce's trampoline already carries the
 /// definition. Nor does it emit the `Repeater` table the derive writes for context-dependent field
 /// types — announce's own `repeater = ..` covers that, and the two would collide.
-pub fn check(input: &announce_core::helper::CheckInput) -> TokenStream {
+pub fn check(input: &announce::check::CheckInput) -> Result<TokenStream> {
     // Only a struct or an enum can be a node. `#[announce]` also takes a trait, a type alias and an
     // inline `mod`, so the rule has to be stated here rather than left to the visitor, which would
     // report it as a missing definition.
@@ -657,18 +657,23 @@ pub fn check(input: &announce_core::helper::CheckInput) -> TokenStream {
     let di: DeriveInput = match input.item.clone() {
         Item::Struct(s) => s.into(),
         Item::Enum(e) => e.into(),
-        other => abort!(
-            other,
-            "`visiting::visiting` applies to a struct or an enum; {} cannot be an AST node",
-            kind
-        ),
+        // An error, not `abort!`: announce goes on to emit the item and its trampoline when the
+        // check returns an error, and not when it panics.
+        other => {
+            return Err(Error::new_spanned(
+                other,
+                format!(
+                    "`visiting::visiting` applies to a struct or an enum; {} cannot be an AST node",
+                    kind
+                ),
+            ))
+        }
     };
-    // A derive of ours on the same item cannot be detected here: rustc removes `#[derive(..)]`
-    // before the capture derive that `#[announce]` hangs the check off runs, so the attribute list
-    // never holds it (verified — the check sees only the attributes it owns). It is a real mistake,
-    // since the derive would not see its own attributes either, this check having taken them; and it
-    // is caught, because both sides emit the marker impl, so rustc reports E0119 naming the derive
-    // and the `#[announce]` that collide.
+    // A derive of ours on the same item is not looked for here: one above `#[announce]` has run
+    // before announce sees the item, and one below it is only an attribute in the item as written.
+    // It is a real mistake, since the derive would not see its own attributes either, this check
+    // having taken them; and it is caught, because both sides emit the marker impl, so rustc reports
+    // E0119 naming the derive and the `#[announce]` that collide.
     validate_owned_attributes(input, &di);
     // The follow-list may be written in the check's arguments or in `#[visiting(..)]` on the item,
     // and both at once: one `crate = ..` between them, entries from either. The attribute is the
@@ -686,7 +691,7 @@ pub fn check(input: &announce_core::helper::CheckInput) -> TokenStream {
     let unmatched_warnings = warn_unmatched_entries(&di, &attr.follow);
     let root = attr.krate.unwrap_or_else(|| parse_quote!(::visiting));
     let marker = node_marker(&di, &attr.follow, &root);
-    quote! { #marker #unmatched_warnings }
+    Ok(quote! { #marker #unmatched_warnings })
 }
 
 /// Check where the attributes this check owns were written.
@@ -694,7 +699,7 @@ pub fn check(input: &announce_core::helper::CheckInput) -> TokenStream {
 /// Misplacement is worth an error rather than silence: an ignored `#[seq]` is a field that is walked
 /// the plain way, which no test notices. `#[visiting(..)]` declares the *type*'s follow-list and is
 /// read from the item; the three field markers belong to a field, and take no arguments.
-fn validate_owned_attributes(input: &announce_core::helper::CheckInput, di: &DeriveInput) {
+fn validate_owned_attributes(input: &announce::check::CheckInput, di: &DeriveInput) {
     fn is_marker(a: &Attribute) -> bool {
         ["seq", "opt", "skip"].iter().any(|n| a.path().is_ident(n))
     }
@@ -737,17 +742,21 @@ fn validate_owned_attributes(input: &announce_core::helper::CheckInput, di: &Der
     // Anywhere else syn parses an attribute — a generic parameter, a where-predicate — a marker is
     // neither read nor rejected above, and announce would still strip it. The owned list announce
     // hands back is the whole set, so a count that does not add up means one is somewhere unexpected.
-    let accounted = di.attrs.iter().filter(|a| input.owned.owns(a)).count()
+    let accounted = di
+        .attrs
+        .iter()
+        .filter(|a| announce::check::owns(&input.owned_attrs, a))
+        .count()
         + data_field_iter(&di.data)
             .flat_map(|f| f.attrs.iter())
-            .filter(|a| input.owned.owns(a))
+            .filter(|a| announce::check::owns(&input.owned_attrs, a))
             .count()
         + match &di.data {
             Data::Enum(e) => e
                 .variants
                 .iter()
                 .flat_map(|v| v.attrs.iter())
-                .filter(|a| input.owned.owns(a))
+                .filter(|a| announce::check::owns(&input.owned_attrs, a))
                 .count(),
             _ => 0,
         };

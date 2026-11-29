@@ -5,6 +5,7 @@
 //! crate path through `$crate` so the code they emit resolves wherever it lands.
 
 use proc_macro::TokenStream as TokenStream1;
+use proc_macro2::Span;
 use proc_macro_error3::proc_macro_error;
 use syn::*;
 
@@ -34,10 +35,8 @@ pub fn derive_visiting(input: TokenStream1) -> TokenStream1 {
 #[proc_macro_error]
 #[proc_macro]
 pub fn visiting(input: TokenStream1) -> TokenStream1 {
-    announce_core::helper::check(input.into(), &["visiting", "seq", "opt", "skip"], |input| {
-        Ok(crate::visiting::check(input))
-    })
-    .into()
+    let owned = ["visiting", "seq", "opt", "skip"].map(|n| Ident::new(n, Span::call_site()));
+    announce::check::checker(input.into(), &owned, |input| crate::visiting::check(input)).into()
 }
 
 #[proc_macro_error]
