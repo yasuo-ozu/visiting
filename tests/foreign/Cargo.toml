@@ -11,5 +11,5 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
-announce = "0.1.0"
+announce = "0.3.0"
 visiting = { path = "../.." }

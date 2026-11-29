@@ -7,4 +7,11 @@ pub trait Greet {
     fn hi(&self) -> u32;
 }
 
+// The trait is still emitted, so the error above is the only one: its use adds none.
+impl Greet for u8 {
+    fn hi(&self) -> u32 {
+        0
+    }
+}
+
 fn main() {}
